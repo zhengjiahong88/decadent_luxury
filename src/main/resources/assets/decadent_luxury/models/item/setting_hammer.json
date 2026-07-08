@@ -1,0 +1,6 @@
+{
+  "parent": "minecraft:item/handheld",
+  "textures": {
+    "layer0": "decadent_luxury:item/setting_hammer"
+  }
+}

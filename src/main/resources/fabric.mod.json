@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 1,
+  "id": "decadent_luxury",
+  "version": "${version}",
+  "name": "紙醉金迷",
+  "description": "",
+  "authors": [],
+  "contact": {},
+  "license": "All-Rights-Reserved",
+  "icon": "assets/decadent_luxury/icon.png",
+  "environment": "*",
+  "entrypoints": {
+    "fabric-datagen": [
+      "com.quarantenn.decadent_luxury.client.DecadentLuxuryDataGenerator"
+    ],
+    "client": [
+      "com.quarantenn.decadent_luxury.client.DecadentLuxuryClient"
+    ],
+    "main": [
+      "com.quarantenn.decadent_luxury.DecadentLuxury"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=${loader_version}",
+    "fabric-api": "*",
+    "minecraft": "${minecraft_version}"
+  }
+}
