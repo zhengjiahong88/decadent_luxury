@@ -176,7 +176,6 @@ public class InnCommands {
 
         for (InnRoom room : inn.get().getRooms()) if (player.getUuid().equals(room.getCurrentGuestId())) {
             room.clearStay();
-            room.setState(RoomState.AVAILABLE);
             InnLedgerService.recordCheckout(player.getEntityWorld(), inn.get());
             InnPersistentState.get(player.getEntityWorld()).markDirty();
             player.sendMessage(Text.literal("掌櫃點頭記下：已從「" + room.getRoomName() + "」提早退宿。"), false);

@@ -6,6 +6,7 @@ import com.quarantenn.decadent_luxury.inn.InnPersistentState;
 import com.quarantenn.decadent_luxury.inn.InnRoom;
 import com.quarantenn.decadent_luxury.inn.InnRoomGroup;
 import com.quarantenn.decadent_luxury.inn.InnStaffEntity;
+import com.quarantenn.decadent_luxury.inn.InnStaffQuarters;
 import net.minecraft.block.AbstractSignBlock;
 import net.minecraft.block.BedBlock;
 import net.minecraft.block.BlockState;
@@ -31,6 +32,7 @@ import java.util.UUID;
 public class SettingHammerItem extends Item {
     public static final String MODE_INN = "inn";
     public static final String MODE_GROUP = "group";
+    public static final String MODE_STAFF_QUARTERS = "staff_quarters";
     private static final String KEY_MODE = "decadent_luxury_mode";
     private static final String KEY_INN_ID = "decadent_luxury_inn_id";
     private static final String KEY_GROUP_ID = "decadent_luxury_group_id";
@@ -60,6 +62,16 @@ public class SettingHammerItem extends Item {
         return stack;
     }
 
+    public static ItemStack createStaffQuartersHammer(Inn inn) {
+        ItemStack stack = new ItemStack(DecadentLuxury.SETTING_HAMMER);
+        stack.set(DataComponentTypes.CUSTOM_NAME, Text.literal("夥計房槌"));
+        NbtCompound nbt = new NbtCompound();
+        nbt.putString(KEY_MODE, MODE_STAFF_QUARTERS);
+        nbt.putString(KEY_INN_ID, inn.getInnId().toString());
+        stack.set(DataComponentTypes.CUSTOM_DATA, NbtComponent.of(nbt));
+        return stack;
+    }
+
     @Override
     public ActionResult useOnBlock(ItemUsageContext context) {
         if (!(context.getWorld() instanceof ServerWorld world) || !(context.getPlayer() instanceof ServerPlayerEntity player)) {
@@ -83,6 +95,23 @@ public class SettingHammerItem extends Item {
             player.sendMessage(Text.literal("只有客棧東家才能更動客棧。"), false);
             return ActionResult.SUCCESS_SERVER;
         }
+        if (MODE_STAFF_QUARTERS.equals(binding.mode())) {
+            if (state.getBlock() instanceof BedBlock) {
+                registerServerBed(world, player, inn.get(), pos, state);
+                return ActionResult.SUCCESS_SERVER;
+            }
+            var quarters = inn.get().getStaffQuarters();
+            if (quarters == null) {
+                player.sendMessage(Text.literal("此槌所屬夥計房已不在名冊中。"), false);
+                return ActionResult.SUCCESS_SERVER;
+            }
+            var changedIndex = quarters.togglePathPoint(pos);
+            InnPersistentState.get(world).markDirty();
+            if (changedIndex < 0)
+                player.sendMessage(Text.literal("夥計房路第 " + -changedIndex + " 處已撤去：" + formatPos(pos)), false);
+            else player.sendMessage(Text.literal("夥計房路第 " + changedIndex + " 處已記下：" + formatPos(pos)), false);
+            return ActionResult.SUCCESS_SERVER;
+        }
         if (MODE_GROUP.equals(binding.mode())) {
             if (state.getBlock() instanceof AbstractSignBlock) {
                 registerRoomFromSign(world, player, inn.get(), pos, binding.groupId());
@@ -103,26 +132,18 @@ public class SettingHammerItem extends Item {
         }
 
         if (state.getBlock() instanceof BedBlock) {
-            if (inn.get().getCounterPos() == null) {
-                player.sendMessage(Text.literal("尚未立櫃台，無處安置店小二。"), false);
-                return ActionResult.SUCCESS_SERVER;
-            }
-            var bedPos = state.get(BedBlock.PART) == BedPart.HEAD ? pos : pos.offset(state.get(BedBlock.FACING));
-            if (inn.get().hasEmployeeBed(bedPos)) {
-                player.sendMessage(Text.literal("此榻已有店中人手安置。"), false);
-                return ActionResult.SUCCESS_SERVER;
-            }
-            var staff = InnManager.spawnServer(world, inn.get(), player, bedPos);
-            if (staff == null) {
-                player.sendMessage(Text.literal("店小二未能前來，請稍後再試。"), false);
-                return ActionResult.SUCCESS_SERVER;
-            }
-            player.sendMessage(Text.literal("店小二已入冊，此榻便是他的宿處：" + formatPos(bedPos)), false);
+            player.sendMessage(Text.literal("安置店小二須使用夥計房槌。"), false);
             return ActionResult.SUCCESS_SERVER;
         }
 
         if (state.getBlock() instanceof AbstractSignBlock) {
-            player.sendMessage(Text.literal("客房須歸入房間組別；請持組別設定槌敲告示牌登記客房。"), false);
+            var quarters = inn.get().getStaffQuarters();
+            if (quarters == null) inn.get().setStaffQuarters(new InnStaffQuarters(pos));
+            else quarters.setPos(pos);
+            InnPersistentState.get(world).markDirty();
+            var hammer = createStaffQuartersHammer(inn.get());
+            if (!player.getInventory().insertStack(hammer)) player.dropItem(hammer, false);
+            player.sendMessage(Text.literal("夥計房已立於 " + formatPos(pos) + "，並已取得夥計房槌。"), false);
             return ActionResult.SUCCESS_SERVER;
         }
 
@@ -172,6 +193,24 @@ public class SettingHammerItem extends Item {
         } else {
             player.sendMessage(Text.literal("「" + group.get().getGroupName() + "」第 " + changedIndex + " 處路點已記下：" + formatPos(pos)), false);
         }
+    }
+
+    private static void registerServerBed(ServerWorld world, ServerPlayerEntity player, Inn inn, BlockPos pos, BlockState state) {
+        if (inn.getCounterPos() == null) {
+            player.sendMessage(Text.literal("尚未立櫃台，無處安置店小二。"), false);
+            return;
+        }
+        var bedPos = state.get(BedBlock.PART) == BedPart.HEAD ? pos : pos.offset(state.get(BedBlock.FACING));
+        if (inn.hasEmployeeBed(bedPos)) {
+            player.sendMessage(Text.literal("此榻已有店中人手安置。"), false);
+            return;
+        }
+        var staff = InnManager.spawnServer(world, inn, player, bedPos);
+        if (staff == null) {
+            player.sendMessage(Text.literal("店小二未能前來，請稍後再試。"), false);
+            return;
+        }
+        player.sendMessage(Text.literal("店小二已入冊，此榻便是他的宿處：" + formatPos(bedPos)), false);
     }
 
     private static void registerRoomFromSign(ServerWorld world, ServerPlayerEntity player, Inn inn, BlockPos pos, int groupId) {
@@ -249,6 +288,10 @@ public class SettingHammerItem extends Item {
 
         public boolean isGroupHammer() {
             return MODE_GROUP.equals(mode);
+        }
+
+        public boolean isStaffQuartersHammer() {
+            return MODE_STAFF_QUARTERS.equals(mode);
         }
     }
 }

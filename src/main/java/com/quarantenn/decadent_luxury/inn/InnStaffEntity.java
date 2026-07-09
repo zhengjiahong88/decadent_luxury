@@ -40,7 +40,6 @@ public class InnStaffEntity extends PathAwareEntity {
     private UUID guidedGuestId;
     private BlockPos guideTargetPos;
     private final List<BlockPos> guideRemainingTargets = new ArrayList<>();
-    private final List<BlockPos> guideReturnTargets = new ArrayList<>();
     private final List<BlockPos> guideVisitedTargets = new ArrayList<>();
     private int guideTicks;
     private int guidePauseTicks;
@@ -48,6 +47,9 @@ public class InnStaffEntity extends PathAwareEntity {
     private BlockPos openedDoorPos;
     private BlockPos lastSafePos;
     private int idleReturnTicks;
+    private final List<BlockPos> dutyTargets = new ArrayList<>();
+    private int dutyTargetIndex;
+    private boolean dutyGoingToBed;
 
     public InnStaffEntity(EntityType<? extends PathAwareEntity> entityType, World world) {
         super(entityType, world);
@@ -99,8 +101,7 @@ public class InnStaffEntity extends PathAwareEntity {
             if (isTouchingWater() && lastSafePos != null) {
                 getNavigation().stop();
                 refreshPositionAndAngles(lastSafePos.getX() + 0.5D, lastSafePos.getY(), lastSafePos.getZ() + 0.5D, getYaw(), getPitch());
-                if (guideTargetPos != null)
-                    getNavigation().startMovingTo(guideTargetPos.getX() + 0.5D, guideTargetPos.getY(), guideTargetPos.getZ() + 0.5D, 0.75D);
+                if (guideTargetPos != null) moveTo(guideTargetPos);
             } else if (isOnGround()) lastSafePos = getBlockPos();
         }
         if (tickGuiding(world)) return;
@@ -109,8 +110,13 @@ public class InnStaffEntity extends PathAwareEntity {
                 InnPersistentState.get(world).getInn(innId).ifPresent(inn -> InnServerServiceAi.tick(world, inn, this));
             return;
         }
-        if (role != StaffRole.INNKEEPER || innId == null || age % 80 != 0) return;
-        moveToDutyPosition(world, workPos, 80);
+        if (role != StaffRole.INNKEEPER || innId == null) return;
+        InnPersistentState.get(world).getInn(innId).ifPresent(inn -> {
+            var counterPos = inn.getCounterPos();
+            if (counterPos == null) return;
+            workPos = InnManager.getInnkeeperWorkPos(world, counterPos);
+            holdCounterPosition(world, counterPos);
+        });
     }
 
     @Override
@@ -126,7 +132,6 @@ public class InnStaffEntity extends PathAwareEntity {
         view.putNullable("guided_guest_id", Uuids.CODEC, guidedGuestId);
         view.putNullable("guide_target_pos", BlockPos.CODEC, guideTargetPos);
         view.put("guide_remaining_targets", BlockPos.CODEC.listOf(), guideRemainingTargets);
-        view.put("guide_return_targets", BlockPos.CODEC.listOf(), guideReturnTargets);
         view.put("guide_visited_targets", BlockPos.CODEC.listOf(), guideVisitedTargets);
         view.putInt("guide_ticks", guideTicks);
         view.putInt("guide_pause_ticks", guidePauseTicks);
@@ -134,6 +139,9 @@ public class InnStaffEntity extends PathAwareEntity {
         view.putNullable("opened_door_pos", BlockPos.CODEC, openedDoorPos);
         view.putNullable("last_safe_pos", BlockPos.CODEC, lastSafePos);
         view.putInt("idle_return_ticks", idleReturnTicks);
+        view.put("duty_targets", BlockPos.CODEC.listOf(), dutyTargets);
+        view.putInt("duty_target_index", dutyTargetIndex);
+        view.putBoolean("duty_going_to_bed", dutyGoingToBed);
     }
 
     @Override
@@ -150,8 +158,6 @@ public class InnStaffEntity extends PathAwareEntity {
         guideTargetPos = view.read("guide_target_pos", BlockPos.CODEC).orElse(null);
         guideRemainingTargets.clear();
         guideRemainingTargets.addAll(view.read("guide_remaining_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
-        guideReturnTargets.clear();
-        guideReturnTargets.addAll(view.read("guide_return_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
         guideVisitedTargets.clear();
         guideVisitedTargets.addAll(view.read("guide_visited_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
         guideTicks = view.getInt("guide_ticks", 0);
@@ -160,6 +166,10 @@ public class InnStaffEntity extends PathAwareEntity {
         openedDoorPos = view.read("opened_door_pos", BlockPos.CODEC).orElse(null);
         lastSafePos = view.read("last_safe_pos", BlockPos.CODEC).orElse(null);
         idleReturnTicks = view.getInt("idle_return_ticks", 0);
+        dutyTargets.clear();
+        dutyTargets.addAll(view.read("duty_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
+        dutyTargetIndex = view.getInt("duty_target_index", 0);
+        dutyGoingToBed = view.getBoolean("duty_going_to_bed", false);
     }
 
     @Override
@@ -290,7 +300,68 @@ public class InnStaffEntity extends PathAwareEntity {
             resetIdleReturnTicks();
             return;
         }
-        getNavigation().startMovingTo(target.getX() + 0.5D, target.getY(), target.getZ() + 0.5D, 0.75D);
+        moveTo(target);
+    }
+
+    public void followDutyPath(ServerWorld world, List<BlockPos> targets, boolean goingToBed) {
+        if (targets.isEmpty()) {
+            resetIdleReturnTicks();
+            return;
+        }
+        if (dutyGoingToBed != goingToBed || !dutyTargets.equals(targets)) {
+            dutyTargets.clear();
+            dutyTargets.addAll(targets);
+            dutyTargetIndex = 0;
+            dutyGoingToBed = goingToBed;
+            resetIdleReturnTicks();
+        }
+
+        if (dutyTargetIndex >= dutyTargets.size()) dutyTargetIndex = dutyTargets.size() - 1;
+        var target = dutyTargets.get(dutyTargetIndex);
+        if (getBlockPos().getSquaredDistance(target) <= 4.0D) {
+            resetIdleReturnTicks();
+            if (dutyTargetIndex == dutyTargets.size() - 1) {
+                getNavigation().stop();
+                return;
+            }
+            target = dutyTargets.get(++dutyTargetIndex);
+        }
+
+        addIdleReturnTicks(20);
+        if (idleReturnTicks >= 20 * 60) {
+            var y = world.getBlockState(target).getBlock() instanceof BedBlock ? target.getY() + 1 : target.getY();
+            refreshPositionAndAngles(target.getX() + 0.5D, y, target.getZ() + 0.5D, getYaw(), getPitch());
+            resetIdleReturnTicks();
+            return;
+        }
+        moveTo(target);
+    }
+
+    private void holdCounterPosition(ServerWorld world, BlockPos counterPos) {
+        if (getBlockPos().getSquaredDistance(workPos) <= 0.25D) {
+            resetIdleReturnTicks();
+            getNavigation().stop();
+            faceBlock(counterPos);
+            return;
+        }
+
+        addIdleReturnTicks(1);
+        if (idleReturnTicks >= 20 * 60) {
+            refreshPositionAndAngles(workPos.getX() + 0.5D, workPos.getY(), workPos.getZ() + 0.5D, getYaw(), getPitch());
+            resetIdleReturnTicks();
+            faceBlock(counterPos);
+            return;
+        }
+        if (age % 10 == 0) moveTo(workPos);
+    }
+
+    private void faceBlock(BlockPos target) {
+        var x = target.getX() + 0.5D - getX();
+        var z = target.getZ() + 0.5D - getZ();
+        var yaw = (float) (Math.toDegrees(Math.atan2(z, x)) - 90.0D);
+        setYaw(yaw);
+        setBodyYaw(yaw);
+        setHeadYaw(yaw);
     }
 
     public void clearServiceState() {
@@ -317,9 +388,8 @@ public class InnStaffEntity extends PathAwareEntity {
         guideTargetPos = targets.get(0);
         guideRemainingTargets.clear();
         guideRemainingTargets.addAll(targets.subList(1, targets.size()));
-        guideReturnTargets.clear();
-        guideReturnTargets.addAll(createReturnTargets(targets));
         guideVisitedTargets.clear();
+        if (workPos != null && !workPos.equals(BlockPos.ORIGIN)) guideVisitedTargets.add(workPos);
         guideTicks = 20 * 90;
         guidePauseTicks = 0;
         guideReturning = false;
@@ -327,7 +397,7 @@ public class InnStaffEntity extends PathAwareEntity {
         if (role == StaffRole.SERVER) {
             serviceState = ServiceStaffState.GOING_TO_GUEST;
         }
-        getNavigation().startMovingTo(guideTargetPos.getX() + 0.5D, guideTargetPos.getY(), guideTargetPos.getZ() + 0.5D, 0.75D);
+        moveTo(guideTargetPos);
     }
 
     private boolean tickGuiding(ServerWorld world) {
@@ -342,7 +412,8 @@ public class InnStaffEntity extends PathAwareEntity {
                 getLookControl().lookAt(guest, 30.0F, 30.0F);
             }
             if (guidePauseTicks == 0) {
-                moveToNextReturnTarget();
+                removeLastVisitedTarget();
+                moveToVisitedTarget();
             }
             return true;
         }
@@ -352,7 +423,7 @@ public class InnStaffEntity extends PathAwareEntity {
                 getLookControl().lookAt(guest, 30.0F, 30.0F);
             }
             if (getBlockPos().getSquaredDistance(guideTargetPos) > getGuideArrivalDistanceSquared()) {
-                getNavigation().startMovingTo(guideTargetPos.getX() + 0.5D, guideTargetPos.getY(), guideTargetPos.getZ() + 0.5D, 0.75D);
+                moveTo(guideTargetPos);
             }
         }
 
@@ -364,17 +435,23 @@ public class InnStaffEntity extends PathAwareEntity {
             } else beginReturnAfterFailure();
         } else if (getBlockPos().getSquaredDistance(guideTargetPos) <= getGuideArrivalDistanceSquared()) {
             if (!isTouchingWater()) lastSafePos = getBlockPos();
+            if (!guideReturning
+                    && world.getEntityAnyDimension(guidedGuestId) instanceof InnGuestEntity guest
+                    && guest.getBlockPos().getSquaredDistance(guideTargetPos) > 9.0D) {
+                getNavigation().stop();
+                return true;
+            }
             if (!guideReturning) {
                 guideVisitedTargets.add(guideTargetPos);
             }
             if (!guideRemainingTargets.isEmpty()) {
                 guideTargetPos = guideRemainingTargets.remove(0);
-                getNavigation().startMovingTo(guideTargetPos.getX() + 0.5D, guideTargetPos.getY(), guideTargetPos.getZ() + 0.5D, 0.75D);
-            } else if (!guideReturnTargets.isEmpty()) {
-                if (guideReturning) {
-                    moveToNextReturnTarget();
-                    return true;
-                }
+                moveTo(guideTargetPos);
+            } else if (guideReturning) {
+                removeLastVisitedTarget();
+                moveToVisitedTarget();
+                return true;
+            } else if (!guideVisitedTargets.isEmpty()) {
                 speakAtRoom(world);
                 guideReturning = true;
                 guidePauseTicks = 80;
@@ -400,7 +477,7 @@ public class InnStaffEntity extends PathAwareEntity {
     private void speakAtRoom(ServerWorld world) {
         Entity guidedGuest = world.getEntityAnyDimension(guidedGuestId);
         if (guidedGuest instanceof InnGuestEntity guest) {
-            guest.arriveAtRoom(guideTargetPos);
+            guest.arriveAtRoom(guideTargetPos, List.copyOf(guideVisitedTargets));
             return;
         }
         if (world.getEntityAnyDimension(guidedGuestId) instanceof PlayerEntity guest) {
@@ -413,51 +490,41 @@ public class InnStaffEntity extends PathAwareEntity {
         }
     }
 
-    private void moveToNextReturnTarget() {
-        if (guideReturnTargets.isEmpty()) {
+    private void moveToVisitedTarget() {
+        if (guideVisitedTargets.isEmpty()) {
             clearGuiding();
             return;
         }
 
-        guideTargetPos = guideReturnTargets.remove(0);
-        getNavigation().startMovingTo(guideTargetPos.getX() + 0.5D, guideTargetPos.getY(), guideTargetPos.getZ() + 0.5D, 0.75D);
+        guideTargetPos = guideVisitedTargets.get(guideVisitedTargets.size() - 1);
+        moveTo(guideTargetPos);
     }
 
-    private List<BlockPos> createReturnTargets(List<BlockPos> forwardTargets) {
-        var returnTargets = new ArrayList<BlockPos>();
-        for (int index = forwardTargets.size() - 2; index >= 0; index--) {
-            returnTargets.add(forwardTargets.get(index));
-        }
-        if (workPos != null && !workPos.equals(BlockPos.ORIGIN)) {
-            returnTargets.add(workPos);
-        }
-        return returnTargets;
+    private void removeLastVisitedTarget() {
+        if (!guideVisitedTargets.isEmpty()) guideVisitedTargets.remove(guideVisitedTargets.size() - 1);
+    }
+
+    private void moveTo(BlockPos target) {
+        getNavigation().startMovingTo(target.getX() + 0.5D, target.getY(), target.getZ() + 0.5D, 0.75D);
     }
 
     private void beginReturnAfterFailure() {
         guideRemainingTargets.clear();
-        guideReturnTargets.clear();
-        for (int index = guideVisitedTargets.size() - 1; index >= 0; index--) {
-            guideReturnTargets.add(guideVisitedTargets.get(index));
-        }
-        if (workPos != null && !workPos.equals(BlockPos.ORIGIN)
-                && (guideReturnTargets.isEmpty() || !guideReturnTargets.get(guideReturnTargets.size() - 1).equals(workPos))) {
-            guideReturnTargets.add(workPos);
-        }
+        if (guideVisitedTargets.isEmpty() && workPos != null && !workPos.equals(BlockPos.ORIGIN))
+            guideVisitedTargets.add(workPos);
         guideReturning = true;
         guidePauseTicks = 0;
         guideTicks = 20 * 90;
         if (role == StaffRole.SERVER) {
             serviceState = ServiceStaffState.RETURNING;
         }
-        moveToNextReturnTarget();
+        moveToVisitedTarget();
     }
 
     private void clearGuiding() {
         guidedGuestId = null;
         guideTargetPos = null;
         guideRemainingTargets.clear();
-        guideReturnTargets.clear();
         guideVisitedTargets.clear();
         guideTicks = 0;
         guidePauseTicks = 0;

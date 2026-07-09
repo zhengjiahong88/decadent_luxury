@@ -166,5 +166,6 @@ public class InnRoom {
         nights = 0;
         checkoutTime = 0L;
         npcGuest = false;
+        state = RoomState.AVAILABLE;
     }
 }

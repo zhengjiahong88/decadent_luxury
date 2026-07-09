@@ -59,6 +59,12 @@ public class SettingHammerPathParticles {
             return true;
         }
 
+        if (binding.isStaffQuartersHammer()) {
+            var quarters = inn.get().getStaffQuarters();
+            if (quarters != null) spawnPathParticles(world, player, quarters.getPath(), ParticleTypes.COMPOSTER);
+            return true;
+        }
+
         return true;
     }
 

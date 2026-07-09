@@ -1,6 +1,7 @@
 package com.quarantenn.decadent_luxury.inn;
 
 import net.minecraft.entity.SpawnReason;
+import net.minecraft.block.LecternBlock;
 import net.minecraft.server.network.ServerPlayerEntity;
 import net.minecraft.server.world.ServerWorld;
 import net.minecraft.text.Text;
@@ -50,43 +51,41 @@ public class InnManager {
 
     public static InnStaffEntity setCounterAndSpawnInnkeeper(ServerWorld world, Inn inn, BlockPos counterPos, ServerPlayerEntity player) {
         inn.setCounterPos(counterPos);
+        var facing = world.getBlockState(counterPos).get(LecternBlock.FACING);
+        BlockPos spawnPos = counterPos.offset(facing);
+        var lookDirection = facing.getOpposite();
+        var yaw = (float) (Math.toDegrees(Math.atan2(lookDirection.getOffsetZ(), lookDirection.getOffsetX())) - 90.0D);
+        return spawnStaff(world, inn, spawnPos, yaw, StaffRole.INNKEEPER, spawnPos, null, "掌櫃");
+    }
 
-        InnStaffEntity staff = InnMod.INN_STAFF.create(world, SpawnReason.COMMAND);
-        if (staff == null) return null;
-
-        BlockPos spawnPos = counterPos.offset(player.getHorizontalFacing().getOpposite());
-        staff.refreshPositionAndAngles(spawnPos.getX() + 0.5D, spawnPos.getY(), spawnPos.getZ() + 0.5D, player.getYaw(), 0.0F);
-        staff.setInnId(inn.getInnId());
-        staff.setRole(StaffRole.INNKEEPER);
-        staff.setWorkPos(counterPos);
-        staff.setBedPos(BlockPos.ORIGIN);
-        staff.setCustomName(Text.literal("掌櫃"));
-        staff.setCustomNameVisible(true);
-        world.spawnEntity(staff);
-
-        inn.getStaffIds().add(staff.getUuid());
-        inn.addEmployee(new InnEmployee(staff.getUuid(), StaffRole.INNKEEPER, (BlockPos) null));
-        InnPersistentState.get(world).markDirty();
-        return staff;
+    public static BlockPos getInnkeeperWorkPos(ServerWorld world, BlockPos counterPos) {
+        var state = world.getBlockState(counterPos);
+        return state.getBlock() instanceof LecternBlock
+                ? counterPos.offset(state.get(LecternBlock.FACING))
+                : counterPos;
     }
 
     public static InnStaffEntity spawnServer(ServerWorld world, Inn inn, ServerPlayerEntity player, BlockPos bedPos) {
         if (inn.getCounterPos() == null) return null;
 
+        BlockPos spawnPos = bedPos.up();
+        return spawnStaff(world, inn, spawnPos, player.getYaw(), StaffRole.SERVER, inn.getCounterPos(), bedPos, "店小二");
+    }
+
+    private static InnStaffEntity spawnStaff(ServerWorld world, Inn inn, BlockPos spawnPos, float yaw, StaffRole role, BlockPos workPos, BlockPos bedPos, String name) {
         InnStaffEntity staff = InnMod.INN_STAFF.create(world, SpawnReason.COMMAND);
         if (staff == null) return null;
 
-        BlockPos spawnPos = bedPos.up();
-        staff.refreshPositionAndAngles(spawnPos.getX() + 0.5D, spawnPos.getY(), spawnPos.getZ() + 0.5D, player.getYaw(), 0.0F);
+        staff.refreshPositionAndAngles(spawnPos.getX() + 0.5D, spawnPos.getY(), spawnPos.getZ() + 0.5D, yaw, 0.0F);
         staff.setInnId(inn.getInnId());
-        staff.setRole(StaffRole.SERVER);
-        staff.setWorkPos(inn.getCounterPos());
+        staff.setRole(role);
+        staff.setWorkPos(workPos);
         staff.setBedPos(bedPos);
-        staff.setCustomName(Text.literal("店小二"));
+        staff.setCustomName(Text.literal(name));
         staff.setCustomNameVisible(true);
         world.spawnEntity(staff);
 
-        inn.addEmployee(new InnEmployee(staff.getUuid(), StaffRole.SERVER, bedPos));
+        inn.addEmployee(new InnEmployee(staff.getUuid(), role, bedPos));
         InnPersistentState.get(world).markDirty();
         return staff;
     }

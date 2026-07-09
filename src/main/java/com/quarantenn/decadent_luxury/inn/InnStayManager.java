@@ -20,7 +20,6 @@ public class InnStayManager {
                 if (world.getTime() < room.getCheckoutTime()) continue;
 
                 room.clearStay();
-                room.setState(RoomState.AVAILABLE);
                 InnLedgerService.recordCheckout(world, inn);
                 dirty = true;
             }

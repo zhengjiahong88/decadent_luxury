@@ -26,6 +26,8 @@ import java.util.UUID;
 
 public class InnGuestEntity extends PathAwareEntity {
     private UUID targetInnId;
+    private UUID groupId, leaderId;
+    private int memberIndex;
     private int guestCount = 1;
     private int nights = 1;
     private int budget;
@@ -37,7 +39,7 @@ public class InnGuestEntity extends PathAwareEntity {
     private int roomEntryTicks;
     private BlockPos openedDoorPos;
     private BlockPos checkoutTarget;
-    private final List<BlockPos> checkoutRemainingTargets = new ArrayList<>();
+    private final List<BlockPos> guideRemainingTargets = new ArrayList<>(), guideVisitedTargets = new ArrayList<>();
     private int checkoutTravelTicks;
     private long waitingSince;
     private BlockPos leavingTarget;
@@ -61,6 +63,9 @@ public class InnGuestEntity extends PathAwareEntity {
     protected void writeCustomData(WriteView view) {
         super.writeCustomData(view);
         view.putNullable("target_inn_id", Uuids.CODEC, targetInnId);
+        view.putNullable("group_id", Uuids.CODEC, groupId);
+        view.putNullable("leader_id", Uuids.CODEC, leaderId);
+        view.putInt("member_index", memberIndex);
         view.putInt("guest_count", guestCount);
         view.putInt("nights", nights);
         view.putInt("budget", budget);
@@ -72,7 +77,8 @@ public class InnGuestEntity extends PathAwareEntity {
         view.putInt("room_entry_ticks", roomEntryTicks);
         view.putNullable("opened_door_pos", BlockPos.CODEC, openedDoorPos);
         view.putNullable("checkout_target", BlockPos.CODEC, checkoutTarget);
-        view.put("checkout_remaining_targets", BlockPos.CODEC.listOf(), checkoutRemainingTargets);
+        view.put("guide_remaining_targets", BlockPos.CODEC.listOf(), guideRemainingTargets);
+        view.put("guide_visited_targets", BlockPos.CODEC.listOf(), guideVisitedTargets);
         view.putInt("checkout_travel_ticks", checkoutTravelTicks);
         view.putLong("waiting_since", waitingSince);
         view.putNullable("leaving_target", BlockPos.CODEC, leavingTarget);
@@ -84,6 +90,9 @@ public class InnGuestEntity extends PathAwareEntity {
     protected void readCustomData(ReadView view) {
         super.readCustomData(view);
         targetInnId = view.read("target_inn_id", Uuids.CODEC).orElse(null);
+        groupId = view.read("group_id", Uuids.CODEC).orElse(null);
+        leaderId = view.read("leader_id", Uuids.CODEC).orElse(null);
+        memberIndex = view.getInt("member_index", 0);
         guestCount = clamp(view.getInt("guest_count", 1), 1, 4);
         nights = Math.max(1, view.getInt("nights", 1));
         budget = Math.max(0, view.getInt("budget", 0));
@@ -95,8 +104,10 @@ public class InnGuestEntity extends PathAwareEntity {
         roomEntryTicks = view.getInt("room_entry_ticks", 0);
         openedDoorPos = view.read("opened_door_pos", BlockPos.CODEC).orElse(null);
         checkoutTarget = view.read("checkout_target", BlockPos.CODEC).orElse(null);
-        checkoutRemainingTargets.clear();
-        checkoutRemainingTargets.addAll(view.read("checkout_remaining_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
+        guideRemainingTargets.clear();
+        guideRemainingTargets.addAll(view.read("guide_remaining_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
+        guideVisitedTargets.clear();
+        guideVisitedTargets.addAll(view.read("guide_visited_targets", BlockPos.CODEC.listOf()).orElse(List.of()));
         checkoutTravelTicks = view.getInt("checkout_travel_ticks", 0);
         waitingSince = view.getLong("waiting_since", 0L);
         leavingTarget = view.read("leaving_target", BlockPos.CODEC).orElse(null);
@@ -109,6 +120,10 @@ public class InnGuestEntity extends PathAwareEntity {
     protected void mobTick(ServerWorld world) {
         super.mobTick(world);
         openedDoorPos = InnDoorService.tick(world, this, openedDoorPos);
+        if (!isGroupLeader()) {
+            tickFollowingLeader(world);
+            return;
+        }
         if (state == GuestState.ENTERING_ROOM) {
             tickEnteringRoom(world);
             return;
@@ -116,23 +131,14 @@ public class InnGuestEntity extends PathAwareEntity {
         if (state != GuestState.FOLLOWING_SERVER || assignedStaffId == null || age % 10 != 0) {
             return;
         }
-        if (world.getEntityAnyDimension(assignedStaffId) instanceof InnStaffEntity staff) {
-            getLookControl().lookAt(staff, 30.0F, 30.0F);
-            double distance = getBlockPos().getSquaredDistance(staff.getBlockPos());
-            if (distance > 144.0D) {
-                getNavigation().startMovingTo(staff, 1.35D);
-            } else if (distance > 9.0D) {
-                getNavigation().startMovingTo(staff, 1.15D);
-            } else if (distance > 4.0D) {
-                getNavigation().startMovingTo(staff, 0.9D);
-            }
-        }
+        if (world.getEntityAnyDimension(assignedStaffId) instanceof InnStaffEntity staff)
+            followEntity(staff, 1.35D, 1.15D, 0.9D);
     }
 
     @Override
     public void onDeath(DamageSource damageSource) {
         if (getEntityWorld() instanceof ServerWorld world) {
-            InnDoorService.closeTrackedDoor(world, openedDoorPos);
+            closeOpenedDoor(world);
             if (targetInnId != null && selectedRoomId > 0) {
                 var state = InnPersistentState.get(world);
                 state.getInn(targetInnId)
@@ -140,7 +146,6 @@ public class InnGuestEntity extends PathAwareEntity {
                         .filter(room -> getUuid().equals(room.getCurrentGuestId()))
                         .ifPresent(room -> {
                             room.clearStay();
-                            room.setState(RoomState.AVAILABLE);
                             state.markDirty();
                         });
             }
@@ -154,6 +159,53 @@ public class InnGuestEntity extends PathAwareEntity {
 
     public Optional<UUID> getTargetInnId() {
         return Optional.ofNullable(targetInnId);
+    }
+
+    public void configureGroup(UUID groupId, UUID leaderId, int memberIndex, int guestCount) {
+        this.groupId = groupId;
+        this.leaderId = leaderId;
+        this.memberIndex = memberIndex;
+        this.guestCount = clamp(guestCount, 1, 4);
+        refreshGuestDisplayName();
+    }
+
+    public boolean isGroupLeader() {
+        return leaderId == null || leaderId.equals(getUuid());
+    }
+
+    public Optional<UUID> getLeaderId() {
+        return Optional.ofNullable(leaderId);
+    }
+
+    private void tickFollowingLeader(ServerWorld world) {
+        if (leaderId == null || !(world.getEntityAnyDimension(leaderId) instanceof InnGuestEntity leader)) {
+            discard();
+            return;
+        }
+        if (groupId != null && !groupId.equals(leader.groupId)) {
+            discard();
+            return;
+        }
+        state = leader.getGuestState();
+        remainingDays = leader.remainingDays;
+        refreshGuestDisplayName();
+        if (age % 10 != 0) return;
+
+        var distance = squaredDistanceTo(leader);
+        if (distance > 1024.0D) {
+            refreshPositionAndAngles(leader.getX(), leader.getY(), leader.getZ(), leader.getYaw(), leader.getPitch());
+            return;
+        }
+        followEntity(leader, 1.4D, 1.2D, 0.95D);
+    }
+
+    private void followEntity(PathAwareEntity target, double farSpeed, double middleSpeed, double nearSpeed) {
+        getLookControl().lookAt(target, 30.0F, 30.0F);
+        var distance = squaredDistanceTo(target);
+        if (distance > 144.0D) getNavigation().startMovingTo(target, farSpeed);
+        else if (distance > 16.0D) getNavigation().startMovingTo(target, middleSpeed);
+        else if (distance > 4.0D) getNavigation().startMovingTo(target, nearSpeed);
+        else getNavigation().stop();
     }
 
     public void setTargetInnId(UUID targetInnId) {
@@ -197,16 +249,16 @@ public class InnGuestEntity extends PathAwareEntity {
         return Optional.ofNullable(assignedStaffId);
     }
 
-    public void setAssignedStaffId(UUID assignedStaffId) {
-        this.assignedStaffId = assignedStaffId;
-    }
-
     public long getFollowStartedTime() {
         return followStartedTime;
     }
 
-    public void setFollowStartedTime(long followStartedTime) {
-        this.followStartedTime = followStartedTime;
+    public void startFollowing(UUID staffId, long time) {
+        assignedStaffId = staffId;
+        followStartedTime = time;
+        guideRemainingTargets.clear();
+        guideVisitedTargets.clear();
+        setGuestState(GuestState.FOLLOWING_SERVER);
     }
 
     public long getWaitingSince() {
@@ -241,26 +293,29 @@ public class InnGuestEntity extends PathAwareEntity {
     }
 
     public void arriveAtRoom(BlockPos roomPos) {
+        arriveAtRoom(roomPos, List.of());
+    }
+
+    public void arriveAtRoom(BlockPos roomPos, List<BlockPos> returnPath) {
         assignedStaffId = null;
         followStartedTime = 0L;
+        guideRemainingTargets.clear();
+        guideVisitedTargets.clear();
+        guideVisitedTargets.addAll(returnPath);
+        if (guideVisitedTargets.isEmpty() || !guideVisitedTargets.get(guideVisitedTargets.size() - 1).equals(roomPos))
+            guideVisitedTargets.add(roomPos);
         roomEntryTarget = findRoomEntryTarget(roomPos);
         roomEntryTicks = 20 * 20;
         state = GuestState.ENTERING_ROOM;
         refreshGuestDisplayName();
-        getNavigation().startMovingTo(
-                roomEntryTarget.getX() + 0.5D,
-                roomEntryTarget.getY(),
-                roomEntryTarget.getZ() + 0.5D,
-                0.9D
-        );
+        moveTo(roomEntryTarget);
     }
 
-    public void startCheckingOut(List<BlockPos> returnTargets) {
+    public void startCheckingOut() {
         state = GuestState.CHECKING_OUT;
         refreshGuestDisplayName();
-        checkoutRemainingTargets.clear();
-        checkoutRemainingTargets.addAll(returnTargets);
-        moveToNextCheckoutTarget();
+        removeLastVisitedTarget();
+        moveToVisitedTarget();
     }
 
     public void startLeaving(BlockPos origin) {
@@ -270,12 +325,7 @@ public class InnGuestEntity extends PathAwareEntity {
         Direction direction = Direction.fromHorizontalQuarterTurns(Math.floorMod(getUuid().hashCode(), 4));
         leavingTarget = origin.offset(direction, 12);
         leavingTicks = 20 * 30;
-        getNavigation().startMovingTo(
-                leavingTarget.getX() + 0.5D,
-                leavingTarget.getY(),
-                leavingTarget.getZ() + 0.5D,
-                0.9D
-        );
+        moveTo(leavingTarget);
     }
 
     public boolean tickLeaving() {
@@ -286,12 +336,7 @@ public class InnGuestEntity extends PathAwareEntity {
         if (getBlockPos().getSquaredDistance(leavingTarget) <= 4.0D || leavingTicks <= 0) {
             return true;
         }
-        getNavigation().startMovingTo(
-                leavingTarget.getX() + 0.5D,
-                leavingTarget.getY(),
-                leavingTarget.getZ() + 0.5D,
-                0.9D
-        );
+        moveTo(leavingTarget);
         return false;
     }
 
@@ -313,42 +358,35 @@ public class InnGuestEntity extends PathAwareEntity {
             arrived = true;
         }
         if (!arrived) {
-            getNavigation().startMovingTo(
-                    checkoutTarget.getX() + 0.5D,
-                    checkoutTarget.getY(),
-                    checkoutTarget.getZ() + 0.5D,
-                    0.9D
-            );
+            moveTo(checkoutTarget);
             return false;
         }
 
-        if (!checkoutRemainingTargets.isEmpty()) {
-            moveToNextCheckoutTarget();
+        removeLastVisitedTarget();
+        if (!guideVisitedTargets.isEmpty()) {
+            moveToVisitedTarget();
             return false;
         }
 
-        InnDoorService.closeTrackedDoor(world, openedDoorPos);
-        openedDoorPos = null;
+        closeOpenedDoor(world);
         checkoutTarget = null;
-        checkoutRemainingTargets.clear();
         checkoutTravelTicks = 0;
         getNavigation().stop();
         return true;
     }
 
-    private void moveToNextCheckoutTarget() {
-        checkoutTarget = checkoutRemainingTargets.isEmpty() ? null : checkoutRemainingTargets.remove(0);
+    private void moveToVisitedTarget() {
+        checkoutTarget = guideVisitedTargets.isEmpty() ? null : guideVisitedTargets.get(guideVisitedTargets.size() - 1);
         if (checkoutTarget == null) {
             getNavigation().stop();
             return;
         }
         checkoutTravelTicks = 20 * 60;
-        getNavigation().startMovingTo(
-                checkoutTarget.getX() + 0.5D,
-                checkoutTarget.getY(),
-                checkoutTarget.getZ() + 0.5D,
-                0.9D
-        );
+        moveTo(checkoutTarget);
+    }
+
+    private void removeLastVisitedTarget() {
+        if (!guideVisitedTargets.isEmpty()) guideVisitedTargets.remove(guideVisitedTargets.size() - 1);
     }
 
     private void tickEnteringRoom(ServerWorld world) {
@@ -367,12 +405,7 @@ public class InnGuestEntity extends PathAwareEntity {
             return;
         }
         if (age % 10 == 0) {
-            getNavigation().startMovingTo(
-                    roomEntryTarget.getX() + 0.5D,
-                    roomEntryTarget.getY(),
-                    roomEntryTarget.getZ() + 0.5D,
-                    0.9D
-            );
+            moveTo(roomEntryTarget);
         }
     }
 
@@ -386,11 +419,20 @@ public class InnGuestEntity extends PathAwareEntity {
                     getPitch()
             );
         }
-        InnDoorService.closeTrackedDoor(world, openedDoorPos);
-        openedDoorPos = null;
+        closeOpenedDoor(world);
+        guideVisitedTargets.add(roomEntryTarget);
         roomEntryTarget = null;
         roomEntryTicks = 0;
         arriveAtRoom();
+    }
+
+    private void moveTo(BlockPos target) {
+        getNavigation().startMovingTo(target.getX() + 0.5D, target.getY(), target.getZ() + 0.5D, 0.9D);
+    }
+
+    private void closeOpenedDoor(ServerWorld world) {
+        InnDoorService.closeTrackedDoor(world, openedDoorPos);
+        openedDoorPos = null;
     }
 
     private BlockPos findRoomEntryTarget(BlockPos roomPos) {
@@ -412,7 +454,7 @@ public class InnGuestEntity extends PathAwareEntity {
     }
 
     private void refreshGuestDisplayName() {
-        String name = "旅客一行 " + guestCount + " 人";
+        String name = isGroupLeader() ? "旅客一行 " + guestCount + " 人" : "同行旅客 " + memberIndex + "／" + guestCount;
         if (state == GuestState.CHECKING_OUT) {
             name += "｜正在退宿";
         } else if (state == GuestState.LEAVING) {

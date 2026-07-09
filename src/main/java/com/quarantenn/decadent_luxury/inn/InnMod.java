@@ -41,12 +41,14 @@ public class InnMod {
         FabricDefaultAttributeRegistry.register(INN_GUEST, createGuestAttributes());
         InnCommands.register();
         InnOwnerGuiNetworking.registerServer();
+        InnBalanceNetworking.registerServer();
         InnRoomSetupInput.register();
         InnBookingInput.register();
         InnRecommendationInput.register();
         ServerTickEvents.END_WORLD_TICK.register(InnPayrollService::tick);
         ServerTickEvents.END_WORLD_TICK.register(InnStayManager::tick);
         ServerTickEvents.END_WORLD_TICK.register(InnGuestManager::tick);
+        ServerTickEvents.END_WORLD_TICK.register(InnBalanceNetworking::tick);
         ServerTickEvents.END_WORLD_TICK.register(SettingHammerPathParticles::tick);
     }
 

@@ -5,9 +5,10 @@ import net.minecraft.server.world.ServerWorld;
 import net.minecraft.util.math.BlockPos;
 import net.minecraft.util.math.Direction;
 
-import java.util.Collections;
 import java.util.Comparator;
+import java.util.ArrayList;
 import java.util.Optional;
+import java.util.UUID;
 
 public class InnGuestManager {
     private static final long SPAWN_INTERVAL_TICKS = 400L;
@@ -38,27 +39,13 @@ public class InnGuestManager {
                 continue;
             }
 
-            InnGuestEntity guest = InnMod.INN_GUEST.create(world, SpawnReason.EVENT);
-            if (guest == null) {
-                continue;
-            }
-
             int guestCount = 1 + world.getRandom().nextInt(4),
                     nights = 1 + world.getRandom().nextInt(3),
                     budget = 8 + world.getRandom().nextInt(57);
             if (!hasSuitableRoom(inn, guestCount, nights, budget)) {
                 continue;
             }
-            var spawnPos = nearbyCounterPos(inn.getCounterPos(), world);
-
-            guest.setTargetInnId(inn.getInnId());
-            guest.setGuestCount(guestCount);
-            guest.setNights(nights);
-            guest.setBudget(budget);
-            guest.setWaitingSince(world.getTime());
-            guest.setGuestState(GuestState.WAITING_FOR_ROOM);
-            guest.refreshPositionAndAngles(spawnPos.getX() + 0.5, spawnPos.getY(), spawnPos.getZ() + 0.5, world.getRandom().nextFloat() * 360.0F, 0.0F);
-            world.spawnEntity(guest);
+            spawnGuestGroup(world, inn, SpawnReason.EVENT, guestCount, nights, budget);
         }
     }
 
@@ -81,18 +68,45 @@ public class InnGuestManager {
         }
         if (guestCount == 0) return false;
 
-        InnGuestEntity guest = InnMod.INN_GUEST.create(world, SpawnReason.COMMAND);
-        if (guest == null) return false;
-        var spawnPos = nearbyCounterPos(inn.getCounterPos(), world);
+        return spawnGuestGroup(world, inn, SpawnReason.COMMAND, guestCount, nights, budget);
+    }
 
-        guest.setTargetInnId(inn.getInnId());
-        guest.setGuestCount(guestCount);
-        guest.setNights(nights);
-        guest.setBudget(budget);
-        guest.setWaitingSince(world.getTime());
-        guest.setGuestState(GuestState.WAITING_FOR_ROOM);
-        guest.refreshPositionAndAngles(spawnPos.getX() + 0.5D, spawnPos.getY(), spawnPos.getZ() + 0.5D, world.getRandom().nextFloat() * 360.0F, 0.0F);
-        return world.spawnEntity(guest);
+    private static boolean spawnGuestGroup(ServerWorld world, Inn inn, SpawnReason reason, int guestCount, int nights, int budget) {
+        var guests = new ArrayList<InnGuestEntity>();
+        for (int index = 0; index < guestCount; ++index) {
+            var guest = InnMod.INN_GUEST.create(world, reason);
+            if (guest == null) {
+                guests.forEach(InnGuestEntity::discard);
+                return false;
+            }
+            guests.add(guest);
+        }
+
+        var groupId = UUID.randomUUID();
+        var leader = guests.get(0);
+        var spawnPos = nearbyCounterPos(inn.getCounterPos(), world);
+        for (int index = 0; index < guests.size(); ++index) {
+            var guest = guests.get(index);
+            guest.setTargetInnId(inn.getInnId());
+            guest.configureGroup(groupId, leader.getUuid(), index, guestCount);
+            guest.setNights(nights);
+            guest.setBudget(budget);
+            guest.setWaitingSince(world.getTime());
+            guest.setGuestState(GuestState.WAITING_FOR_ROOM);
+            var offset = HORIZONTAL_DIRECTIONS[index % HORIZONTAL_DIRECTIONS.length];
+            guest.refreshPositionAndAngles(
+                    spawnPos.getX() + 0.5D + offset.getOffsetX() * 0.6D,
+                    spawnPos.getY(),
+                    spawnPos.getZ() + 0.5D + offset.getOffsetZ() * 0.6D,
+                    world.getRandom().nextFloat() * 360.0F,
+                    0.0F
+            );
+            if (!world.spawnEntity(guest)) {
+                guests.forEach(InnGuestEntity::discard);
+                return false;
+            }
+        }
+        return true;
     }
 
     public static Optional<String> getGuestSpawnFailure(ServerWorld world, Inn inn) {
@@ -152,6 +166,7 @@ public class InnGuestManager {
     }
 
     private static void tickGuest(ServerWorld world, InnGuestEntity guest) {
+        if (!guest.isGroupLeader()) return;
         var inn = guest.getTargetInnId().flatMap(id -> InnPersistentState.get(world).getInn(id));
         if (inn.isEmpty()) {
             guest.discard();
@@ -212,16 +227,14 @@ public class InnGuestManager {
         var server = InnGuideService.findIdleServer(world, inn, guest.getBlockPos());
         if (server.isEmpty()) {
             bookedRoom.clearStay();
-            bookedRoom.setState(RoomState.AVAILABLE);
             guest.setGuestState(GuestState.WAITING_FOR_ROOM);
             return;
         }
 
-        server.get().startGuiding(guest.getUuid(), InnGuideService.buildTargets(inn, bookedRoom));
+        var targets = InnGuideService.buildTargets(inn, bookedRoom);
+        server.get().startGuiding(guest.getUuid(), targets);
         guest.setSelectedRoomId(bookedRoom.getRoomId());
-        guest.setAssignedStaffId(server.get().getUuid());
-        guest.setFollowStartedTime(world.getTime());
-        guest.setGuestState(GuestState.FOLLOWING_SERVER);
+        guest.startFollowing(server.get().getUuid(), world.getTime());
 
         InnLedgerService.recordCheckIn(world, inn, guest.getName().getString(), bookedRoom, guest.getGuestCount(), guest.getNights(), totalPrice);
         InnPersistentState.get(world).markDirty();
@@ -292,10 +305,7 @@ public class InnGuestManager {
             return;
         }
         if (room.get().getCheckoutTime() > 0L && world.getTime() >= room.get().getCheckoutTime()) {
-            var targets = InnGuideService.buildTargets(inn, room.get());
-            Collections.reverse(targets);
-            if (targets.isEmpty() || !targets.getLast().equals(inn.getCounterPos())) targets.add(inn.getCounterPos());
-            guest.startCheckingOut(targets);
+            guest.startCheckingOut();
         }
     }
 
@@ -308,7 +318,6 @@ public class InnGuestManager {
         if (!guest.tickCheckingOut(world)) return;
 
         room.get().clearStay();
-        room.get().setState(RoomState.AVAILABLE);
         InnLedgerService.recordCheckout(world, inn);
         InnPersistentState.get(world).markDirty();
         guest.startLeaving(inn.getCounterPos());

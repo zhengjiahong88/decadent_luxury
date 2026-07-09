@@ -20,6 +20,7 @@ public class Inn {
             BlockPos.CODEC.optionalFieldOf("counter_pos").forGetter(inn -> Optional.ofNullable(inn.getCounterPos())),
             BlockPos.CODEC.listOf().optionalFieldOf("entrance_path", List.of()).forGetter(Inn::getEntrancePath),
             InnRoomGroup.CODEC.listOf().optionalFieldOf("room_groups", List.of()).forGetter(Inn::getRoomGroups),
+            InnStaffQuarters.CODEC.optionalFieldOf("staff_quarters").forGetter(inn -> Optional.ofNullable(inn.getStaffQuarters())),
             Uuids.CODEC.listOf().fieldOf("staff_ids").forGetter(inn -> List.copyOf(inn.getStaffIds())),
             InnEmployee.CODEC.listOf().optionalFieldOf("employees", List.of()).forGetter(Inn::getEmployees),
             InnRoom.CODEC.listOf().fieldOf("rooms").forGetter(Inn::getRooms),
@@ -37,6 +38,7 @@ public class Inn {
     private BlockPos counterPos;
     private final List<BlockPos> entrancePath;
     private final List<InnRoomGroup> roomGroups;
+    private InnStaffQuarters staffQuarters;
     private final Set<UUID> staffIds;
     private final List<InnEmployee> employees;
     private final List<InnRoom> rooms;
@@ -46,13 +48,14 @@ public class Inn {
     private long lastPayrollDay, todayWageExpense;
     private boolean open;
 
-    public Inn(UUID innId, Optional<UUID> ownerId, String name, Optional<BlockPos> counterPos, List<BlockPos> entrancePath, List<InnRoomGroup> roomGroups, List<UUID> staffIds, List<InnEmployee> employees, List<InnRoom> rooms, long balance, long todayIncome, List<InnLedgerEntry> ledgerEntries, long lastPayrollDay, long todayWageExpense, boolean open) {
+    public Inn(UUID innId, Optional<UUID> ownerId, String name, Optional<BlockPos> counterPos, List<BlockPos> entrancePath, List<InnRoomGroup> roomGroups, Optional<InnStaffQuarters> staffQuarters, List<UUID> staffIds, List<InnEmployee> employees, List<InnRoom> rooms, long balance, long todayIncome, List<InnLedgerEntry> ledgerEntries, long lastPayrollDay, long todayWageExpense, boolean open) {
         this.innId = innId;
         this.ownerId = ownerId.orElse(null);
         this.name = name;
         this.counterPos = counterPos.orElse(null);
         this.entrancePath = new ArrayList<>(entrancePath);
         this.roomGroups = new ArrayList<>(roomGroups);
+        this.staffQuarters = staffQuarters.orElse(null);
         this.staffIds = new LinkedHashSet<>(staffIds);
         this.employees = new ArrayList<>(employees);
         this.rooms = new ArrayList<>(rooms);
@@ -73,7 +76,7 @@ public class Inn {
     }
 
     public static Inn create(String name, UUID ownerId) {
-        return new Inn(UUID.randomUUID(), Optional.ofNullable(ownerId), name, Optional.empty(), List.of(), List.of(), List.of(), List.of(), List.of(), 0L, 0L, List.of(), -1L, 0L, false);
+        return new Inn(UUID.randomUUID(), Optional.ofNullable(ownerId), name, Optional.empty(), List.of(), List.of(), Optional.empty(), List.of(), List.of(), List.of(), 0L, 0L, List.of(), -1L, 0L, false);
     }
 
     public UUID getInnId() {
@@ -173,6 +176,14 @@ public class Inn {
 
     public Optional<InnRoomGroup> getRoomGroup(int groupId) {
         return roomGroups.stream().filter(group -> group.getGroupId() == groupId).findFirst();
+    }
+
+    public InnStaffQuarters getStaffQuarters() {
+        return staffQuarters;
+    }
+
+    public void setStaffQuarters(InnStaffQuarters staffQuarters) {
+        this.staffQuarters = staffQuarters;
     }
 
     public List<InnRoom> getRooms() {
